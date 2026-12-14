@@ -33,9 +33,14 @@ class MainActivity : Activity() {
             ): Boolean {
                 fileCallback?.onReceiveValue(null)
                 fileCallback = callback
-                val intent = params?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                    type = "*/*"
+                // Always open Android's system document picker without inheriting
+                // the WebView's video-only MIME filters. CS2 .dem files are often
+                // reported as application/octet-stream or have no MIME type.
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    putExtra(Intent.EXTRA_TITLE, "选择 CS2 Demo 或 MP4 文件")
                 }
                 return try {
                     startActivityForResult(intent, 42)
@@ -110,7 +115,7 @@ input[type=range]{flex:1;min-width:0;accent-color:#7ce4b1}.time{font-variant-num
 <section class="panel">
 <h3>导入比赛文件</h3>
 <button class="btn primary" onclick="document.getElementById('file').click()">＋ 选择 CS2 Demo / MP4</button>
-<input id="file" type="file" accept=".dem,.mp4,video/mp4" hidden onchange="pick(this)">
+<input id="file" type="file" hidden onchange="pick(this)">
 <div id="filename" class="fileName muted">尚未选择文件</div>
 <div id="demoInfo" class="muted" style="margin-top:8px;line-height:1.8;overflow-wrap:anywhere"></div>
 <div class="row"><button class="btn" onclick="document.getElementById('file').click()">重新选择</button><button class="btn" onclick="clearFile()">清除文件</button></div>
