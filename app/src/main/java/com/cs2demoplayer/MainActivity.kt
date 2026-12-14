@@ -149,7 +149,7 @@ async function inspectDemo(f){
  const b=new Uint8Array(await f.slice(0,262144).arrayBuffer());
  const magic=new TextDecoder().decode(b.slice(0,8));
  if(magic.startsWith('HL2DEMO'))return {error:'这是旧版 CS:GO / Source 1 Demo（HL2DEMO），不是 CS2 Source 2 格式。'};
- if(magic!=='PBDEMS2\\0')return {error:'文件头不匹配：不是可识别的 CS2 PBDEMS2 Demo。'};
+ if(magic!=='PBDEMS2\0')return {error:'文件头不匹配：不是可识别的 CS2 PBDEMS2 Demo。'};
  if(b.length<16)return {error:'文件太短，缺少 Source 2 固定文件头。'};
  const view=new DataView(b.buffer,b.byteOffset,b.byteLength);
  const fileInfo=view.getUint32(8,true),spawn=view.getUint32(12,true);
