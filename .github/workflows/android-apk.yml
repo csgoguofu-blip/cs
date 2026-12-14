@@ -47,3 +47,5 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 # Trigger a fresh build after updating repository Actions permissions.
+
+# Rebuild after adding the on-device CS2 demo header inspector.
