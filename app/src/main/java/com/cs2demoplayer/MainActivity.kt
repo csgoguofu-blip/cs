@@ -130,6 +130,31 @@ let currentUrl=null;
 const video=document.getElementById('video');
 function fmt(s){if(!isFinite(s))s=0;let m=Math.floor(s/60),v=Math.floor(s%60);return String(m).padStart(2,'0')+':'+String(v).padStart(2,'0')}
 function readVarint(b,s){let v=0n,shift=0n;for(let i=0;i<10&&s.i<b.length;i++){const x=b[s.i++];v|=BigInt(x&127)<<shift;if(!(x&128))return Number(v);shift+=7n}throw Error('Varint 无效或数据不完整')}
+function snappyUncompress(src){
+ let p=0,expected=0,shift=0;
+ while(p<src.length){const x=src[p++];expected+=(x&127)*Math.pow(2,shift);if(!(x&128))break;shift+=7;if(shift>28)throw Error('Snappy 长度字段无效')}
+ const out=new Uint8Array(expected);let o=0;
+ while(p<src.length&&o<expected){
+  const tag=src[p++],type=tag&3;
+  if(type===0){
+   let len=tag>>>2;
+   if(len<60)len++;
+   else{const count=len-59;if(count<1||count>4||p+count>src.length)throw Error('Snappy literal 长度无效');len=0;for(let j=0;j<count;j++)len+=src[p++]*(256**j);len++}
+   if(p+len>src.length||o+len>expected)throw Error('Snappy literal 超出范围');
+   out.set(src.subarray(p,p+len),o);p+=len;o+=len;
+  }else{
+   let len,offset;
+   if(type===1){len=4+((tag>>>2)&7);if(p>=src.length)throw Error('Snappy copy 数据不完整');offset=((tag&224)<<3)|src[p++]}
+   else if(type===2){len=1+(tag>>>2);if(p+2>src.length)throw Error('Snappy copy 数据不完整');offset=src[p]|(src[p+1]<<8);p+=2}
+   else{len=1+(tag>>>2);if(p+4>src.length)throw Error('Snappy copy 数据不完整');offset=(src[p]|(src[p+1]<<8)|(src[p+2]<<16)|(src[p+3]<<24))>>>0;p+=4}
+   if(offset<1||offset>o||o+len>expected)throw Error('Snappy copy offset 无效');
+   for(let j=0;j<len;j++)out[o+j]=out[o-offset+j];
+   o+=len;
+  }
+ }
+ if(o!==expected)throw Error('Snappy 解压长度不匹配');
+ return out;
+}
 function parseProtoHeader(b){
  let i=0, out={};
  while(i<b.length){
@@ -158,9 +183,9 @@ async function inspectDemo(f){
   const state={i};let cmd,tick,size;
   try{cmd=readVarint(b,state);tick=readVarint(b,state);size=readVarint(b,state);i=state.i}catch(e){return {error:'读取 Demo 命令头失败：'+e.message}}
   if(size<0||i+size>b.length)return {error:'Demo 命令数据不完整或超出文件范围。'};
-  const id=cmd&~64,compressed=(cmd&64)!==0,payload=b.slice(i,i+size);i+=size;
+  const id=cmd&~64,compressed=(cmd&64)!==0;let payload=b.slice(i,i+size);i+=size;
   if(id===1){
-   if(compressed)return {error:'已识别 CS2 Demo，但文件头使用 Snappy 压缩；当前版本尚未加入 Snappy 解压。'};
+   if(compressed){try{payload=snappyUncompress(payload)}catch(e){return {error:'Demo 文件头 Snappy 解压失败：'+e.message}}}
    try{header=parseProtoHeader(payload)}catch(e){return {error:'读取 CS2 Demo 元数据失败：'+e.message}}
    break;
   }
