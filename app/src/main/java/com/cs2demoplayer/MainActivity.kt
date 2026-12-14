@@ -252,7 +252,7 @@ video.addEventListener('timeupdate',()=>{
 document.getElementById('videoSeek').addEventListener('input',e=>{if(video.duration)video.currentTime=e.target.value/1000*video.duration});
 </script>
 <script type="module">
-import { DemoReader, EntityMode } from 'https://esm.sh/cs2parser/browser';
+import { DemoReader, EntityMode } from 'https://esm.sh/cs2parser@3.1.1/browser';
 let demoParser=null, frames=[], gameEvents=[], replayIndex=0, replayTimer=null, totalTicks=0;
 const $=id=>document.getElementById(id);
 const safe=(v)=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
