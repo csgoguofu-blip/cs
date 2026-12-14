@@ -49,3 +49,5 @@ jobs:
 # Trigger a fresh build after updating repository Actions permissions.
 
 # Rebuild after adding the on-device CS2 demo header inspector.
+
+# Rebuild after integrating the browser-based full CS2 demo parser.
