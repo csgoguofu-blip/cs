@@ -179,7 +179,7 @@ async function inspectDemo(f){
   '网络协议：'+(header[2]??'未知'),
   '文件大小：'+(f.size/1048576).toFixed(2)+' MB',
   '索引：FileInfo '+(fileInfo||'未写入')+' · SpawnGroups '+(spawn||'未写入')
- ].join('<br>')};
+ ].join('\\n')};
 }
 async function pick(el){
  const f=el.files&&el.files[0];if(!f)return;
@@ -197,7 +197,7 @@ async function pick(el){
    document.getElementById('status').textContent='正在读取 CS2 Demo 文件头…';
    const result=await inspectDemo(f);
    if(result.error){info.textContent=result.error;document.getElementById('status').textContent='DEMO READ FAILED'}
-   else{info.innerHTML=result.info;document.getElementById('status').textContent='CS2 DEMO HEADER READ · GAMEPLAY NOT DECODED'}
+   else{info.style.whiteSpace='pre-line';info.textContent=result.info;document.getElementById('status').textContent='CS2 DEMO HEADER READ · GAMEPLAY NOT DECODED'}
  }
 }
 function clearFile(){
