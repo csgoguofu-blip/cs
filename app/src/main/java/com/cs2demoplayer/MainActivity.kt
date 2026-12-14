@@ -93,6 +93,7 @@ h3{font-size:13px;color:#b6c9d4;margin:0 0 10px}
 .row{display:flex;gap:8px}.row .btn{flex:1}
 .fileName{color:#c7d6df;overflow-wrap:anywhere;margin:9px 0}
 video{display:none;width:100%;max-height:48vh;background:#000;border-radius:12px}
+#radar{display:none;width:100%;height:260px;background:#0a141b;border:1px solid #2c4350;border-radius:12px}#parseProgress{height:6px;background:#243744;border-radius:8px;overflow:hidden;margin:8px 0}#parseBar{height:100%;width:0;background:#7ce4b1}#players,#events{font-size:12px;line-height:1.7;color:#c6d5df;max-height:180px;overflow:auto}.stat{display:flex;justify-content:space-between;color:#9de5c2;font-size:11px;margin:6px 0}
 #videoPanel{display:none}
 .controls{display:flex;align-items:center;gap:8px;margin-top:10px}
 input[type=range]{flex:1;min-width:0;accent-color:#7ce4b1}.time{font-variant-numeric:tabular-nums;color:#a8bac7;font-size:11px;white-space:nowrap}
@@ -103,7 +104,7 @@ input[type=range]{flex:1;min-width:0;accent-color:#7ce4b1}.time{font-variant-num
 <main>
 <section class="panel">
 <div class="pill">手机竖屏 · 播放工作台</div>
-<div class="screen" id="scene"><div class="grid"></div><div class="map"><div class="zone z1"></div><div class="zone z2"></div><div class="zone z3"></div><div class="player"></div></div><div class="overlay" id="status">等待导入文件</div></div>
+<div class="screen" id="scene"><canvas id="radar" width="720" height="520"></canvas><div class="grid"></div><div class="map"><div class="zone z1"></div><div class="zone z2"></div><div class="zone z3"></div><div class="player"></div></div><div class="overlay" id="status">等待导入文件</div></div>
 <div id="videoPanel" style="margin-top:10px"><video id="video" controls playsinline></video><div class="controls"><span class="time" id="videoTime">00:00</span><input id="videoSeek" type="range" min="0" max="1000" value="0"><span class="time" id="videoDuration">00:00</span></div></div>
 </section>
 <section class="panel">
@@ -113,6 +114,16 @@ input[type=range]{flex:1;min-width:0;accent-color:#7ce4b1}.time{font-variant-num
 <div id="filename" class="fileName muted">尚未选择文件</div>
 <div id="demoInfo" class="muted" style="margin-top:8px;line-height:1.8;overflow-wrap:anywhere"></div>
 <div class="row"><button class="btn" onclick="document.getElementById('file').click()">重新选择</button><button class="btn" onclick="clearFile()">清除文件</button></div>
+</section>
+<section class="panel" id="replayPanel" style="display:none">
+<h3>完整 Demo 解析 / 战术回放</h3>
+<div class="stat"><span id="parseStatus">等待解析</span><span id="tickLabel">Tick 0</span></div>
+<div id="parseProgress"><div id="parseBar"></div></div>
+<div class="controls"><button class="btn" style="width:auto" onclick="replayStep(-1)">−</button><button class="btn" style="width:auto" onclick="toggleReplay()" id="playReplay">▶ 播放</button><button class="btn" style="width:auto" onclick="replayStep(1)">＋</button><span class="time" id="replayClock">00:00</span></div>
+<input id="replaySeek" type="range" min="0" max="1000" value="0" style="width:100%">
+<div class="stat"><span>玩家状态</span><span id="playerCount">0 人</span></div><div id="players"></div>
+<div class="stat"><span>比赛事件</span><span id="eventCount">0</span></div><div id="events"></div>
+<p class="muted">此版本会解析 Demo 的玩家、位置、队伍、击杀和回合事件，并生成战术俯视回放。它不是 CS2 原版 3D 场景渲染。</p>
 </section>
 <section class="panel">
 <h3>视频播放</h3>
@@ -222,7 +233,7 @@ async function pick(el){
    document.getElementById('status').textContent='正在读取 CS2 Demo 文件头…';
    const result=await inspectDemo(f);
    if(result.error){info.textContent=result.error;document.getElementById('status').textContent='DEMO READ FAILED'}
-   else{info.style.whiteSpace='pre-line';info.textContent=result.info;document.getElementById('status').textContent='CS2 DEMO HEADER READ · GAMEPLAY NOT DECODED'}
+   else{info.style.whiteSpace='pre-line';info.textContent=result.info;document.getElementById('status').textContent='CS2 DEMO HEADER READ · STARTING FULL PARSER';if(window.startFullDemo)await window.startFullDemo(f)}
  }
 }
 function clearFile(){
@@ -239,6 +250,79 @@ video.addEventListener('timeupdate',()=>{
  if(video.duration)document.getElementById('videoSeek').value=video.currentTime/video.duration*1000;
 });
 document.getElementById('videoSeek').addEventListener('input',e=>{if(video.duration)video.currentTime=e.target.value/1000*video.duration});
+</script>
+<script type="module">
+import { DemoReader, EntityMode } from 'https://esm.sh/cs2parser/browser';
+let demoParser=null, frames=[], gameEvents=[], replayIndex=0, replayTimer=null, totalTicks=0;
+const $=id=>document.getElementById(id);
+const safe=(v)=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+function snapshot(tick){
+ const ps=[];
+ for(const p of (demoParser?.playerControllers||[])){
+  const pos=p.position;
+  if(!p.name||!pos||!Number.isFinite(pos.x)||!Number.isFinite(pos.y))continue;
+  ps.push({name:p.name,team:p.teamNumber||0,x:pos.x,y:pos.y,z:pos.z||0,alive:!!p.isAlive,hp:p.health||0,yaw:p.eyeAngles?.yaw||0,k:p.kills||0,d:p.deaths||0});
+ }
+ return {tick, time:demoParser?.currentTime||0, players:ps};
+}
+function addEvent(name,e){
+ const row={tick:demoParser?.currentTick||0,name,detail:''};
+ if(name==='player_death')row.detail=(e.attackerPlayer?.name||'未知')+' → '+(e.player?.name||'未知')+' · '+(e.weapon||'未知武器')+(e.headshot?' · 爆头':'');
+ else if(name==='round_end')row.detail='回合结束 · 获胜队伍 '+(e.winner??'?');
+ else if(name==='bomb_planted'||name==='bomb_defused')row.detail=e.player?.name||'炸弹事件';
+ else row.detail=e.player?.name||'';
+ gameEvents.push(row);if(gameEvents.length>500)gameEvents.shift();
+}
+function draw(frame){
+ const canvas=$('radar'),ctx=canvas.getContext('2d');if(!ctx)return;
+ const w=canvas.width,h=canvas.height;ctx.clearRect(0,0,w,h);ctx.fillStyle='#0a141b';ctx.fillRect(0,0,w,h);
+ ctx.strokeStyle='#ffffff12';ctx.lineWidth=1;
+ for(let x=30;x<w;x+=36){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.stroke()}
+ for(let y=20;y<h;y+=36){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke()}
+ ctx.fillStyle='#91a3b0';ctx.font='18px system-ui';ctx.fillText('TACTICAL REPLAY · '+(frame?.tick??0),20,28);
+ const all=frames.flatMap(f=>f.players);if(!all.length){ctx.fillText('等待玩家位置数据…',20,60);return}
+ let minX=Math.min(...all.map(p=>p.x)),maxX=Math.max(...all.map(p=>p.x)),minY=Math.min(...all.map(p=>p.y)),maxY=Math.max(...all.map(p=>p.y));
+ if(maxX-minX<1){maxX=minX+1}if(maxY-minY<1){maxY=minY+1}
+ const pad=55,sx=(w-pad*2)/(maxX-minX),sy=(h-pad*2)/(maxY-minY),scale=Math.min(sx,sy);
+ const ox=(w-(maxX-minX)*scale)/2,oy=(h-(maxY-minY)*scale)/2;
+ for(const p of (frame?.players||[])){
+  const x=ox+(p.x-minX)*scale,y=h-(oy+(p.y-minY)*scale);
+  ctx.beginPath();ctx.arc(x,y,9,0,Math.PI*2);ctx.fillStyle=p.team===3?'#e8b65d':p.team===2?'#64b7e8':'#b4c1ca';ctx.fill();
+  ctx.strokeStyle=p.alive?'#eaf5f0':'#e36b6b';ctx.lineWidth=2;ctx.stroke();
+  ctx.fillStyle='#edf4f8';ctx.font='13px system-ui';ctx.fillText(p.name.slice(0,16),x+12,y+4);
+ }
+}
+function showFrame(){
+ if(!frames.length)return;const f=frames[Math.max(0,Math.min(replayIndex,frames.length-1))];
+ $('tickLabel').textContent='Tick '+f.tick;$('replayClock').textContent=(f.time/60|0).toString().padStart(2,'0')+':'+(f.time%60|0).toString().padStart(2,'0');
+ $('replaySeek').value=frames.length>1?replayIndex/(frames.length-1)*1000:0;
+ $('players').innerHTML=f.players.map(p=>'<div>'+safe(p.name)+' · '+(p.team===3?'CT':p.team===2?'T':'?')+' · '+(p.alive?'存活':'阵亡')+' · HP '+p.hp+' · K/D '+p.k+'/'+p.d+'</div>').join('')||'当前帧没有存活玩家位置';
+ $('playerCount').textContent=f.players.length+' 人';draw(f);
+}
+window.replayStep=(n)=>{replayIndex=Math.max(0,Math.min(frames.length-1,replayIndex+n));showFrame()};
+window.toggleReplay=()=>{if(replayTimer){clearInterval(replayTimer);replayTimer=null;$('playReplay').textContent='▶ 播放'}else{if(!frames.length)return;if(replayIndex>=frames.length-1)replayIndex=0;$('playReplay').textContent='Ⅱ 暂停';replayTimer=setInterval(()=>{if(replayIndex>=frames.length-1){clearInterval(replayTimer);replayTimer=null;$('playReplay').textContent='▶ 播放';return}replayIndex++;showFrame()},100)}};
+$('replaySeek').addEventListener('input',e=>{replayIndex=Math.round(Number(e.target.value)/1000*(frames.length-1));showFrame()});
+window.startFullDemo=async(file)=>{
+ $('replayPanel').style.display='block';$('parseStatus').textContent='正在载入完整解析器…';$('parseBar').style.width='0%';$('players').textContent='正在读取…';frames=[];gameEvents=[];replayIndex=0;
+ if(replayTimer){clearInterval(replayTimer);replayTimer=null}
+ try{
+  demoParser=new DemoReader({entities:EntityMode.GAMEPLAY});
+  demoParser.on('progress',bytes=>{$('parseBar').style.width=Math.min(100,bytes/file.size*100).toFixed(1)+'%';$('parseStatus').textContent='解析中 '+(bytes/1048576).toFixed(1)+' / '+(file.size/1048576).toFixed(1)+' MB'});
+  demoParser.on('tickend',tick=>{
+   totalTicks=Math.max(totalTicks,tick);
+   if(tick%8===0||tick===0){const s=snapshot(tick);if(s.players.length)frames.push(s)}
+  });
+  demoParser.gameEvents.on('gameEvent',(name,e)=>addEvent(name,e));
+  const outcome=await demoParser.parseDemo(file);
+  const last=snapshot(demoParser.currentTick);if(last.players.length)frames.push(last);
+  $('parseBar').style.width='100%';
+  $('parseStatus').textContent=outcome.status==='complete'?'解析完成':('解析状态：'+outcome.status);
+  $('eventCount').textContent=gameEvents.length;
+  $('events').innerHTML=gameEvents.slice(-80).reverse().map(e=>'<div>Tick '+e.tick+' · '+safe(e.name)+' · '+safe(e.detail)+'</div>').join('')||'没有捕获到游戏事件';
+  if(frames.length){replayIndex=0;showFrame();$('scene').style.display='none';$('radar').style.display='block';}
+  else $('players').textContent='解析完成，但没有提取到玩家位置。请确认 Demo 是否为完整 CS2 比赛录像。';
+ }catch(err){$('parseStatus').textContent='解析失败';$('players').textContent=String(err?.message||err);$('demoInfo').textContent+='\\n完整解析失败：'+String(err?.message||err)}
+};
 </script></body></html>
 """.trimIndent()
 }
