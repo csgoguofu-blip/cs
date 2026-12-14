@@ -179,7 +179,7 @@ async function inspectDemo(f){
   '网络协议：'+(header[2]??'未知'),
   '文件大小：'+(f.size/1048576).toFixed(2)+' MB',
   '索引：FileInfo '+(fileInfo||'未写入')+' · SpawnGroups '+(spawn||'未写入')
- ].join('\\n')};
+ ].join('\n')};
 }
 async function pick(el){
  const f=el.files&&el.files[0];if(!f)return;
