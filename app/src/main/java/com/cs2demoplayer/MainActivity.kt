@@ -120,6 +120,12 @@ input[type=range]{flex:1;min-width:0;accent-color:#7ce4b1}.time{font-variant-num
 <div id="demoInfo" class="muted" style="margin-top:8px;line-height:1.8;overflow-wrap:anywhere"></div>
 <div class="row"><button class="btn" onclick="document.getElementById('file').click()">重新选择</button><button class="btn" onclick="clearFile()">清除文件</button></div>
 </section>
+<section class="panel" id="threePanel" style="display:none">
+<h3>3D 选手回放 · 实时位置驱动</h3>
+<div class="row" style="align-items:center"><select id="playerSelect" class="btn" style="flex:1"><option value="">全部选手</option></select><span class="pill" id="threeStatus">等待数据</span></div>
+<div id="threeViewport" style="height:300px;background:#071018;border:1px solid #29404c;border-radius:12px;overflow:hidden;position:relative"></div>
+<p class="muted">3D 人物位置来自 Demo 解析出的世界坐标；当前为简易人物代理模型，不是 CS2 原版人物皮肤。</p>
+</section>
 <section class="panel" id="replayPanel" style="display:none">
 <h3>完整 Demo 解析 / 战术回放</h3>
 <div class="stat"><span id="parseStatus">等待解析</span><span id="tickLabel">Tick 0</span></div>
@@ -258,7 +264,74 @@ document.getElementById('videoSeek').addEventListener('input',e=>{if(video.durat
 </script>
 <script type="module">
 import { DemoReader, EntityMode } from 'https://esm.sh/cs2parser@3.1.1/browser';
+import * as THREE from 'https://esm.sh/three@0.170.0';
 let demoParser=null, frames=[], gameEvents=[], replayIndex=0, replayTimer=null, totalTicks=0;
+let threeRenderer=null, threeScene=null, threeCamera=null, threeActors=new Map(), threeReady=false, worldBounds=null;
+function initThree(){
+ const host=$('threeViewport'); if(threeReady||!host)return;
+ try{
+  threeScene=new THREE.Scene();threeScene.background=new THREE.Color(0x08131c);
+  threeCamera=new THREE.PerspectiveCamera(48,host.clientWidth/300,.1,2000);
+  threeCamera.position.set(0,85,95);threeCamera.lookAt(0,0,0);
+  threeRenderer=new THREE.WebGLRenderer({antialias:true,alpha:false});
+  threeRenderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+  threeRenderer.setSize(host.clientWidth,300);host.appendChild(threeRenderer.domElement);
+  threeScene.add(new THREE.HemisphereLight(0xcceeff,0x26313a,2));
+  const light=new THREE.DirectionalLight(0xffffff,2);light.position.set(30,70,40);threeScene.add(light);
+  const floor=new THREE.Mesh(new THREE.PlaneGeometry(180,180),new THREE.MeshStandardMaterial({color:0x263b3d,roughness:1}));
+  floor.rotation.x=-Math.PI/2;floor.position.y=-.15;threeScene.add(floor);
+  const grid=new THREE.GridHelper(180,36,0x54706b,0x31464a);grid.position.y=-.1;threeScene.add(grid);
+  for(const [x,z,w,d,h] of [[-24,10,18,8,5],[22,-12,15,10,4],[0,34,12,9,5],[-45,-28,10,15,4],[48,30,12,12,5]]){
+   const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshStandardMaterial({color:0x68777c,roughness:.9}));
+   m.position.set(x,h/2,z);threeScene.add(m);
+  }
+  threeReady=true;
+  window.addEventListener('resize',()=>{if(!threeReady)return;threeCamera.aspect=host.clientWidth/300;threeCamera.updateProjectionMatrix();threeRenderer.setSize(host.clientWidth,300)});
+  animateThree();
+ }catch(e){$('threeStatus').textContent='3D 初始化失败';console.error(e)}
+}
+function animateThree(){if(!threeReady)return;requestAnimationFrame(animateThree);threeRenderer.render(threeScene,threeCamera)}
+function actorFor(name,team){
+ if(threeActors.has(name))return threeActors.get(name);
+ const g=new THREE.Group();
+ const color=team===3?0xe7b75b:team===2?0x54aee8:0xb6c3ca;
+ const mat=new THREE.MeshStandardMaterial({color,roughness:.72});
+ const torso=new THREE.Mesh(new THREE.BoxGeometry(1.05,1.45,.62),mat);torso.position.y=1.55;g.add(torso);
+ const head=new THREE.Mesh(new THREE.SphereGeometry(.34,12,10),new THREE.MeshStandardMaterial({color:0xc9a27f}));head.position.y=2.55;g.add(head);
+ const limbMat=new THREE.MeshStandardMaterial({color:0x293641});
+ for(const side of [-1,1]){
+  const leg=new THREE.Mesh(new THREE.BoxGeometry(.32,1.05,.36),limbMat);leg.position.set(side*.28,.55,0);g.add(leg);
+  const arm=new THREE.Mesh(new THREE.BoxGeometry(.28,1.0,.3),mat);arm.position.set(side*.68,1.55,0);arm.rotation.z=side*.12;g.add(arm);
+ }
+ const gun=new THREE.Mesh(new THREE.BoxGeometry(.95,.12,.12),new THREE.MeshStandardMaterial({color:0x20262b}));gun.position.set(.55,1.55,-.42);g.add(gun);
+ threeScene.add(g);threeActors.set(name,g);return g;
+}
+function renderThree(frame){
+ if(!frame||!frame.players?.length)return;
+ initThree();if(!threeReady)return;
+ const all=frames.flatMap(f=>f.players);
+ const minX=Math.min(...all.map(p=>p.x)),maxX=Math.max(...all.map(p=>p.x));
+ const minY=Math.min(...all.map(p=>p.y)),maxY=Math.max(...all.map(p=>p.y));
+ const span=Math.max(maxX-minX,maxY-minY,100),scale=110/span;
+ worldBounds={minX,minY,scale};
+ const selected=$('playerSelect').value;
+ const visible=new Set();
+ for(const p of frame.players){
+  const g=actorFor(p.name,p.team);visible.add(p.name);
+  g.visible=(!selected||selected===p.name);
+  g.position.set((p.x-(minX+maxX)/2)*scale,0,-(p.y-(minY+maxY)/2)*scale);
+  g.rotation.y=-(p.yaw||0)*Math.PI/180;
+  g.traverse(o=>{if(o.isMesh)o.material.transparent=!p.alive,o.material.opacity=p.alive?1:.35});
+ }
+ $('threeStatus').textContent='Tick '+frame.tick+' · '+frame.players.length+' 名选手';
+}
+function populatePlayerSelect(){
+ const sel=$('playerSelect'),names=[...new Set(frames.flatMap(f=>f.players.map(p=>p.name)))].sort();
+ const old=sel.value;sel.innerHTML='<option value="">全部选手</option>'+names.map(n=>'<option value="'+safe(n)+'">'+safe(n)+'</option>').join('');
+ if(names.includes(old))sel.value=old;
+}
+$('playerSelect').addEventListener('change',()=>{if(frames.length)renderThree(frames[Math.max(0,Math.min(replayIndex,frames.length-1))])});
+
 const $=id=>document.getElementById(id);
 const safe=(v)=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 function snapshot(tick){
@@ -285,6 +358,7 @@ function draw(frame){
  for(let x=30;x<w;x+=36){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.stroke()}
  for(let y=20;y<h;y+=36){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke()}
  ctx.fillStyle='#91a3b0';ctx.font='18px system-ui';ctx.fillText('TACTICAL REPLAY · '+(frame?.tick??0),20,28);
+ renderThree(frame);
  const all=frames.flatMap(f=>f.players);if(!all.length){ctx.fillText('等待玩家位置数据…',20,60);return}
  let minX=Math.min(...all.map(p=>p.x)),maxX=Math.max(...all.map(p=>p.x)),minY=Math.min(...all.map(p=>p.y)),maxY=Math.max(...all.map(p=>p.y));
  if(maxX-minX<1){maxX=minX+1}if(maxY-minY<1){maxY=minY+1}
@@ -324,7 +398,7 @@ window.startFullDemo=async(file)=>{
   $('parseStatus').textContent=outcome.status==='complete'?'解析完成':('解析状态：'+outcome.status);
   $('eventCount').textContent=gameEvents.length;
   $('events').innerHTML=gameEvents.slice(-80).reverse().map(e=>'<div>Tick '+e.tick+' · '+safe(e.name)+' · '+safe(e.detail)+'</div>').join('')||'没有捕获到游戏事件';
-  if(frames.length){replayIndex=0;showFrame();$('scene').style.display='none';$('radar').style.display='block';}
+  if(frames.length){replayIndex=0;populatePlayerSelect();$('threePanel').style.display='block';showFrame();$('scene').style.display='none';$('radar').style.display='block';}
   else $('players').textContent='解析完成，但没有提取到玩家位置。请确认 Demo 是否为完整 CS2 比赛录像。';
  }catch(err){$('parseStatus').textContent='解析失败';$('players').textContent=String(err?.message||err);$('demoInfo').textContent+='\\n完整解析失败：'+String(err?.message||err)}
 };
