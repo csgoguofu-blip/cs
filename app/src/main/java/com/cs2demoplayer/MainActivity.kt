@@ -111,6 +111,7 @@ input[type=range]{flex:1;min-width:0;accent-color:#7ce4b1}.time{font-variant-num
 <button class="btn primary" onclick="document.getElementById('file').click()">＋ 选择 CS2 Demo / MP4</button>
 <input id="file" type="file" accept=".dem,.mp4,video/mp4" hidden onchange="pick(this)">
 <div id="filename" class="fileName muted">尚未选择文件</div>
+<div id="demoInfo" class="muted" style="margin-top:8px;line-height:1.8;overflow-wrap:anywhere"></div>
 <div class="row"><button class="btn" onclick="document.getElementById('file').click()">重新选择</button><button class="btn" onclick="clearFile()">清除文件</button></div>
 </section>
 <section class="panel">
@@ -128,11 +129,64 @@ input[type=range]{flex:1;min-width:0;accent-color:#7ce4b1}.time{font-variant-num
 let currentUrl=null;
 const video=document.getElementById('video');
 function fmt(s){if(!isFinite(s))s=0;let m=Math.floor(s/60),v=Math.floor(s%60);return String(m).padStart(2,'0')+':'+String(v).padStart(2,'0')}
-function pick(el){
+function readVarint(b,s){let v=0n,shift=0n;for(let i=0;i<10&&s.i<b.length;i++){const x=b[s.i++];v|=BigInt(x&127)<<shift;if(!(x&128))return Number(v);shift+=7n}throw Error('Varint 无效或数据不完整')}
+function parseProtoHeader(b){
+ let i=0, out={};
+ while(i<b.length){
+  const key=readVarint(b,{get i(){return i},set i(v){i=v}});
+  const field=Math.floor(key/8),wire=key%8;
+  if(!field)throw Error('Protobuf 字段编号无效');
+  if(wire===0){const v=readVarint(b,{get i(){return i},set i(v){i=v}});out[field]=v}
+  else if(wire===2){const n=readVarint(b,{get i(){return i},set i(v){i=v}});if(n<0||i+n>b.length)throw Error('Header 字段长度超出范围');out[field]=new TextDecoder().decode(b.slice(i,i+n));i+=n}
+  else if(wire===1)i+=8;
+  else if(wire===5)i+=4;
+  else throw Error('暂不支持的 Protobuf wire type: '+wire);
+  if(i>b.length)throw Error('Header 数据不完整');
+ }
+ return out;
+}
+async function inspectDemo(f){
+ const b=new Uint8Array(await f.slice(0,262144).arrayBuffer());
+ const magic=new TextDecoder().decode(b.slice(0,8));
+ if(magic.startsWith('HL2DEMO'))return {error:'这是旧版 CS:GO / Source 1 Demo（HL2DEMO），不是 CS2 Source 2 格式。'};
+ if(magic!=='PBDEMS2\\0')return {error:'文件头不匹配：不是可识别的 CS2 PBDEMS2 Demo。'};
+ if(b.length<16)return {error:'文件太短，缺少 Source 2 固定文件头。'};
+ const view=new DataView(b.buffer,b.byteOffset,b.byteLength);
+ const fileInfo=view.getUint32(8,true),spawn=view.getUint32(12,true);
+ let i=16,header=null,frameCount=0;
+ while(i<b.length&&frameCount++<2000){
+  const state={i};let cmd,tick,size;
+  try{cmd=readVarint(b,state);tick=readVarint(b,state);size=readVarint(b,state);i=state.i}catch(e){return {error:'读取 Demo 命令头失败：'+e.message}}
+  if(size<0||i+size>b.length)return {error:'Demo 命令数据不完整或超出文件范围。'};
+  const id=cmd&~64,compressed=(cmd&64)!==0,payload=b.slice(i,i+size);i+=size;
+  if(id===1){
+   if(compressed)return {error:'已识别 CS2 Demo，但文件头使用 Snappy 压缩；当前版本尚未加入 Snappy 解压。'};
+   try{header=parseProtoHeader(payload)}catch(e){return {error:'读取 CS2 Demo 元数据失败：'+e.message}}
+   break;
+  }
+  if(id===0)break;
+ }
+ if(!header)return {error:'在文件前 256 KB 中没有找到 Demo 文件头。'};
+ const text=(v)=>typeof v==='string'&&v.length?v:'未知';
+ return {info:[
+  '格式：Counter-Strike 2 / Source 2',
+  '地图：'+text(header[5]),
+  '服务器：'+text(header[3]),
+  '录制客户端：'+text(header[4]),
+  '游戏目录：'+text(header[6]),
+  'Demo 版本：'+text(header[11]),
+  'Build：'+(header[13]??'未知'),
+  '网络协议：'+(header[2]??'未知'),
+  '文件大小：'+(f.size/1048576).toFixed(2)+' MB',
+  '索引：FileInfo '+(fileInfo||'未写入')+' · SpawnGroups '+(spawn||'未写入')
+ ].join('<br>')};
+}
+async function pick(el){
  const f=el.files&&el.files[0];if(!f)return;
  document.getElementById('filename').textContent=f.name+' · '+(f.size/1048576).toFixed(2)+' MB';
  const isMp4=f.type==='video/mp4'||f.name.toLowerCase().endsWith('.mp4');
  if(currentUrl){URL.revokeObjectURL(currentUrl);currentUrl=null}
+ const info=document.getElementById('demoInfo');info.textContent='';
  if(isMp4){
    currentUrl=URL.createObjectURL(f);video.src=currentUrl;video.style.display='block';
    document.getElementById('videoPanel').style.display='block';document.getElementById('scene').style.display='none';
@@ -140,11 +194,14 @@ function pick(el){
  }else{
    video.pause();video.removeAttribute('src');video.load();video.style.display='none';
    document.getElementById('videoPanel').style.display='none';document.getElementById('scene').style.display='block';
-   document.getElementById('status').textContent='DEMO FILE SELECTED · DECODER NOT AVAILABLE';
+   document.getElementById('status').textContent='正在读取 CS2 Demo 文件头…';
+   const result=await inspectDemo(f);
+   if(result.error){info.textContent=result.error;document.getElementById('status').textContent='DEMO READ FAILED'}
+   else{info.innerHTML=result.info;document.getElementById('status').textContent='CS2 DEMO HEADER READ · GAMEPLAY NOT DECODED'}
  }
 }
 function clearFile(){
- document.getElementById('file').value='';document.getElementById('filename').textContent='尚未选择文件';
+ document.getElementById('file').value='';document.getElementById('filename').textContent='尚未选择文件';document.getElementById('demoInfo').textContent='';
  if(currentUrl){URL.revokeObjectURL(currentUrl);currentUrl=null}
  video.pause();video.removeAttribute('src');video.load();
  document.getElementById('videoPanel').style.display='none';document.getElementById('scene').style.display='block';
